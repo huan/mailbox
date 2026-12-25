@@ -213,6 +213,9 @@ export function createMailboxMachine<TChildLogic extends AnyActorLogic>(
   options: MailboxOptions = {},
 ) {
   const capacity = options.capacity ?? Number.POSITIVE_INFINITY
+  if (typeof capacity !== 'number' || Number.isNaN(capacity) || capacity < 0) {
+    throw new RangeError('Mailbox capacity must be a non-negative number')
+  }
   const log = options.logger ?? (() => {})
 
   return setup({
@@ -227,15 +230,23 @@ export function createMailboxMachine<TChildLogic extends AnyActorLogic>(
       logMessage: (_, params: { message: string }) => {
         log('[Mailbox]', params.message)
       },
-      enqueueMessage: assign({
-        queue: ({ context, event }) => {
-          if (context.queue.length >= context.capacity) {
-            log('[Mailbox] Queue full, dropping message:', event.type)
-            return context.queue
-          }
-          const origin = getEventOrigin(event)
-          return [...context.queue, { event, origin }]
-        },
+      enqueueMessage: enqueueActions(({ context, event, enqueue }: any) => {
+        if (context.queue.length >= context.capacity) {
+          log('[Mailbox] Queue full, dropping message:', event.type)
+          enqueue(
+            sendTo(
+              ({ self }: any) => self,
+              Event.DEAD_LETTER(event, 'Mailbox queue is full') as any,
+            ),
+          )
+          return
+        }
+        const origin = getEventOrigin(event)
+        enqueue(
+          assign({
+            queue: ({ context }: any) => [...context.queue, { event, origin }],
+          }),
+        )
       }),
       dequeueMessage: assign({
         currentMessage: ({ context }) => context.queue[0],
@@ -281,7 +292,6 @@ export function createMailboxMachine<TChildLogic extends AnyActorLogic>(
           '*': {
             guard: 'isNotMailboxEvent',
             actions: 'enqueueMessage',
-            target: 'processing',
           },
         },
       },

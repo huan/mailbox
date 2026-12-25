@@ -295,3 +295,54 @@ test('Mailbox: Symbol.observable returns the mailbox itself', async (t) => {
 
   mailbox.close()
 })
+
+test('Mailbox: dropped messages emit DEAD_LETTER events', async (t) => {
+  const clock = new SimulatedClock()
+  const mailbox = Mailbox.from(createDingDongMachine(), { clock, capacity: 2 })
+
+  const events: any[] = []
+  mailbox.subscribe({ next: (e) => events.push(e) })
+
+  mailbox.open()
+  for (let i = 0; i < 5; i++) mailbox.send({ type: 'DING', value: i } as any)
+
+  const deadLetters = events.filter((e) => e.type === Mailbox.Type.DEAD_LETTER)
+  t.equal(deadLetters.length, 2, 'two messages over capacity should become dead letters')
+  t.equal(deadLetters[0].payload.message.type, 'DING', 'dead letter keeps the dropped event')
+  t.equal(deadLetters[0].payload.message.value, 3, 'first dropped event is the fourth message')
+  t.equal(deadLetters[1].payload.message.value, 4, 'second dropped event is the fifth message')
+  t.ok(typeof deadLetters[0].payload.reason === 'string', 'dead letter has a reason')
+
+  for (let i = 0; i < 10; i++) {
+    clock.increment(10)
+    await new Promise((r) => setTimeout(r, 1))
+  }
+  const replies = events.filter((e) => e.type === 'DONG')
+  t.equal(replies.length, 3, 'one processing plus two queued messages should be processed')
+
+  mailbox.close()
+})
+
+test('Mailbox: capacity 0 drops messages without panicking', async (t) => {
+  const clock = new SimulatedClock()
+  const mailbox = Mailbox.from(createWorkerMachine(), { clock, capacity: 0 })
+
+  const events: any[] = []
+  mailbox.subscribe({ next: (e) => events.push(e) })
+
+  mailbox.open()
+  mailbox.send({ type: 'WORK' })
+  await new Promise((r) => setTimeout(r, 1))
+
+  t.equal(events.length, 1, 'only one event should be emitted')
+  t.equal(events[0].type, Mailbox.Type.DEAD_LETTER, 'message is reported as a dead letter')
+
+  mailbox.close()
+})
+
+test('Mailbox: negative capacity is rejected', async (t) => {
+  t.throws(
+    () => Mailbox.from(createWorkerMachine(), { capacity: -1 }),
+    'negative capacity should throw',
+  )
+})
